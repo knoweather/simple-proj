@@ -55,3 +55,30 @@ func ExampleErrDomain() {
 	fmt.Println(errors.Is(err, proj.ErrDomain))
 	// Output: true
 }
+
+// Grid is the axis-aligned pixel geometry shared by GDAL's geotransform and
+// raster reprojection: (XMin, YMax) is the outer corner of the top-left pixel
+// and pixel centres sit half a pixel inside.
+func ExampleGrid() {
+	src, _ := proj.NewGrid(1024, 1024,
+		-20037508.342789244, 20037508.342789244, 39135.7585, 39135.7585)
+
+	x, y := src.PixelToXY(0.5, 0.5) // centre of the top-left pixel
+	col, row := src.XYToPixel(x, y)
+	fmt.Printf("%.1f %.1f %.1f %.1f\n", x, y, col, row)
+	// Output: -20017940.5 20017940.5 0.5 0.5
+}
+
+// SuggestedWarpGrid derives the output grid gdalwarp would pick by default:
+// square pixels sized from the source diagonal pixel count, with the envelope
+// of the transformed edges.
+func ExampleSuggestedWarpGrid() {
+	src, _ := proj.NewGrid(1024, 1024,
+		-20037508.342789244, 20037508.342789244, 39135.7585, 39135.7585)
+	mercator, _ := proj.Parse("EPSG:3857")
+	wgs84, _ := proj.Parse("EPSG:4326")
+
+	dst, _ := proj.SuggestedWarpGrid(src, mercator, wgs84)
+	fmt.Printf("%d %d %.3f %.3f\n", dst.Width, dst.Height, dst.XMin, dst.YMax)
+	// Output: 1309 619 -180.000 85.051
+}

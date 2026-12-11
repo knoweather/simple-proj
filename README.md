@@ -21,7 +21,7 @@ geostationary view, UTM, rotated-pole grids — plus WKT input and CRS-to-CRS
 transforms. Numerical behaviour is checked against **pyproj 3.8.0 / PROJ 9.8.1**
 on every commit.
 
-**Status:** v0.2.0 · Go 1.27+ · 11 projections · statement coverage 98.3%
+**Status:** v0.2.0 · Go 1.27+ · 11 projections · statement coverage 97.7%
 
 ## Why another projection library?
 
@@ -79,6 +79,43 @@ tr, _ := proj.NewTransformer(from, to)
 x, y, err := tr.Transform(0, 0)
 ```
 
+## Raster grids
+
+`Grid` is the axis-aligned pixel geometry that raster reprojection needs, with
+the same convention as GDAL's geotransform and simple-sat's `AreaDefinition`:
+
+```go
+src, _ := proj.NewGrid(1024, 1024,
+    -20037508.342789244, 20037508.342789244, 39135.7585, 39135.7585)
+x, y := src.PixelToXY(0.5, 0.5)   // centre of the top-left pixel
+col, row := src.XYToPixel(x, y)   // 0.5, 0.5
+```
+
+`SuggestedWarpGrid` reproduces the output geometry gdalwarp computes when no
+extent or resolution is given (`GDALSuggestedWarpOutput2`): sample the source
+edges, transform them to the target CRS, take the envelope, choose square
+pixels from the source diagonal pixel count, round the dimensions, then correct
+the borders and clamp geographic output. It is compared against GDAL 3.12.2 on
+17 cases — Mercator, UTM, LCC, stereographic, geostationary, polar and
+antimeridian — at 1e-4 pixel.
+
+```go
+dst, err := proj.SuggestedWarpGrid(src, mercatorCRS, wgs84CRS)
+```
+
+Raster data itself is out of scope here: `simple-sat`'s `warp` package consumes
+this geometry and does the resampling.
+
+Caveats: the input is an axis-aligned grid (no GCP/RPC/geoloc and no rotated
+geotransform). For a geostationary full-disk source whose corners fall outside
+the visible disk, GDAL/PROJ widen the longitude envelope to [-180, 180] through
+`TransformBounds`; this implementation takes the envelope of the sampled points
+only, so the suggested grid can be slightly narrower. Supply an explicit target
+grid in that case (`warp.ReprojectTo`). One deliberate improvement: when a
+rounded pixel size puts the source's east edge a few centimetres past the
+±180° limit, GDAL's suggestion can collapse to a nonsensical size; this
+implementation snaps the edge to +180 and returns the full-world grid.
+
 Runnable versions of these snippets live in [example_test.go](example_test.go)
 and run as part of `go test`.
 
@@ -124,6 +161,9 @@ Also supported:
 - WKT2 and WKT1 subset parsing (`Parse` auto-detects WKT);
 - EPSG shortcuts: 4326, 4269, 3857, 900913, and WGS84 UTM 32601–32660 / 32701–32760;
 - `+towgs84` 3- and 7-parameter Helmert transforms through `NewTransformer`;
+- axis-aligned raster grid geometry (`Grid`): pixel/CRS mapping and bounds;
+- GDAL-compatible suggested warp output (`SuggestedWarpGrid`) for CRS-to-CRS
+  raster reprojection;
 - GRIB `shape_of_the_earth` 0–11 plus dual-axis shapes 3/7 (`GRIBEllipsoid`,
   `GRIBEllipsoidAxes`);
 - `Info()` metadata (`Name`, `Domain`, `HasInverse`, `Accuracy`, …) and
@@ -139,6 +179,8 @@ committed under [xcheck/](xcheck/README.md):
 - 22-case extension sweep with structured edges and fixed-seed random points,
   including domain boundaries and unit scaling;
 - WKT parity: 14 CRS × 2 dialects, parsed and compared against pyproj output;
+- suggested warp grid: 17 cases against GDAL 3.12.2, origin and pixel size
+  within 1e-4 pixel;
 - geodesics: 86 inverse + 71 direct cases, including near-antipodal and 8 m lines;
 - rotated pole: 7 configurations, both directions.
 
@@ -151,9 +193,9 @@ Acceptance gates enforced by the test suite:
 | round trip | ≤ 1e-9 deg, except at documented ill-conditioned edges |
 | longitude | compared on the circle (−180° and +180° are the same meridian) |
 
-The package has **98.3% statement coverage**; the remaining paths are defensive
-branches (nil receivers, impossible constructor states) covered by dedicated
-tests where reachable.
+The package has **97.7% statement coverage**; the remaining paths are defensive
+branches (nil receivers, impossible constructor states, extreme-size guards)
+covered by dedicated tests where reachable.
 
 ## Concurrency
 
@@ -198,8 +240,9 @@ go test -run '^$' -bench . -benchmem
 
 The core surface is small:
 
-- types: `CRS`, `Projection`, `Transformer`, `Ellipsoid`, `DomainError`;
-- constructors: `Parse`, `ParseWKT`, `CRS.NewProjection`, `NewTransformer`;
+- types: `CRS`, `Projection`, `Transformer`, `Ellipsoid`, `Grid`, `DomainError`;
+- constructors: `Parse`, `ParseWKT`, `CRS.NewProjection`, `NewTransformer`,
+  `NewGrid`, `SuggestedWarpGrid`;
 - conversion: `Forward`, `Inverse`, `Transform`, and the batch variants;
 - errors: `ErrDomain` plus `errors.As` for `*DomainError`;
 - introspection: `CRS.String/EPSG/IsGeographic/Units/Equals`, `Info`;
@@ -228,6 +271,9 @@ Rotated grids: GRIB gives the south pole `(LaSP, LoSP)`; use
 Deliberately out of scope:
 
 - grid-shift datums (`+nadgrids` NTv2/HARN), dynamic/ITRF datums;
+- GCP/RPC/geoloc sources and rotated geotransforms in `SuggestedWarpGrid`;
+- the antimeridian widening of `TransformBounds` — a geostationary full-disk
+  suggestion can be slightly narrower than GDAL's (see Raster grids);
 - `+proj=pipeline` syntax — use `NewTransformer` between two CRSs;
 - a full EPSG database (only the shortcuts listed above);
 - WKT output, PROJJSON, and ESRI dialect details;
@@ -244,7 +290,8 @@ Parsing is strict: parameters whose semantics are not implemented (`+pm`,
 
 - [simple-grib](https://github.com/knoweather/simple-grib) — pure-Go GRIB1/GRIB2
   reader/writer, the source of grid definitions this library consumes;
-- simple-sat — the satellite data stack that uses `simple-proj` for resampling.
+- simple-sat — the satellite data stack that uses `simple-proj` for resampling
+  and reprojection.
 
 ## Credits
 

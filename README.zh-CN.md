@@ -18,7 +18,7 @@
 兰勃特等角圆锥、极射赤面、静止卫星视图、UTM、旋转极点网格 —— 外加 WKT 输入与
 CRS→CRS 转换。每个提交都用 **pyproj 3.8.0 / PROJ 9.8.1** 做数值核对。
 
-**状态：** v0.2.0 · Go 1.27+ · 11 个投影 · 语句覆盖率 98.3%
+**状态：** v0.2.0 · Go 1.27+ · 11 个投影 · 语句覆盖率 97.7%
 
 ## 为什么不用 pyproj / PROJ 的 C 库？
 
@@ -78,6 +78,37 @@ x, y, err := tr.Transform(0, 0)
 示例代码都有可运行版本（[example_test.go](example_test.go)），随 `go test`
 一起执行，文档不会与 API 漂移。
 
+## 栅格网格
+
+`Grid` 是栅格重投影需要的轴对齐像素几何，约定与 GDAL 的 geotransform、
+simple-sat 的 `AreaDefinition` 一致：
+
+```go
+src, _ := proj.NewGrid(1024, 1024,
+    -20037508.342789244, 20037508.342789244, 39135.7585, 39135.7585)
+x, y := src.PixelToXY(0.5, 0.5)   // 左上像素的中心
+col, row := src.XYToPixel(x, y)   // 0.5, 0.5
+```
+
+`SuggestedWarpGrid` 复刻 gdalwarp 在未给输出范围/分辨率时自行推导的几何
+（`GDALSuggestedWarpOutput2`）：沿源图四边采样、变换到目标 CRS、取包络，
+按源对角线像素数定正方形像素、四舍五入行列数，再做边界修正与地理坐标钳位。
+它与 GDAL 3.12.2 对拍了 17 个用例 —— 墨卡托、UTM、兰勃特、极射赤面、
+静止卫星、极区与跨日界线 —— 原点与像素大小的门是 1e-4 像素。
+
+```go
+dst, err := proj.SuggestedWarpGrid(src, mercatorCRS, wgs84CRS)
+```
+
+像素数据本身不在这里：几何交给 simple-sat 的 `warp` 包去重采样。
+
+注意：输入是轴对齐网格（不支持 GCP/RPC/geoloc 与带旋转项的 geotransform）。
+对「四角落在地球视盘之外」的静止卫星全盘图，GDAL/PROJ 会用 `TransformBounds`
+把经度包络扩到 [-180, 180]；本库只取实际采样点的包络，推导出的网格可能略窄。
+这种情况请显式给出目标网格（`warp.ReprojectTo`）。另有一处有意的改进：当像素
+大小只保留有限位小数、源图东边缘比 ±180° 多出几厘米时，GDAL 的建议尺寸会塌成
+无意义的数值；本库把东边缘钳到 +180，仍给出完整的世界网格。
+
 ## WebAssembly（WASM）
 
 `wasm/` 子包让同一套投影代码跑在浏览器和 Node.js 里；解析好的 CRS 句柄
@@ -119,6 +150,8 @@ const { xy, domain } = simpleProj.forwardBatch(p.id, new Float64Array([0, 0, 140
 - WKT2 / WKT1 子集解析（`Parse` 自动识别 WKT）；
 - EPSG 快捷码：4326、4269、3857、900913，以及 WGS84 UTM 32601–32660 / 32701–32760；
 - `+towgs84` 的 3 参 / 7 参 Helmert（经 `NewTransformer`，WGS84 中转）；
+- 轴对齐栅格几何（`Grid`）：像素 ↔ 坐标换算与包络；
+- 与 GDAL 口径一致的建议输出网格（`SuggestedWarpGrid`），供 CRS→CRS 栅格重投影；
 - GRIB `shape_of_the_earth` 0–11 与双轴形状 3/7（`GRIBEllipsoid`、
   `GRIBEllipsoidAxes`）；
 - `Info()` 元数据（`Name`、`Domain`、`HasInverse`、`Accuracy`…）与带原因的
@@ -132,6 +165,7 @@ const { xy, domain } = simpleProj.forwardBatch(p.id, new Float64Array([0, 0, 140
 - golden 网格：每个投影 33×33 点，正反双向；
 - 22 例扩展 sweep：结构化边界 + 固定种子随机点，含定义域边界与单位换算；
 - WKT 对拍：14 个 CRS × 2 种方言，解析后与 pyproj 输出比较；
+- 建议输出网格：17 个用例对拍 GDAL 3.12.2，原点与像素大小误差 ≤ 1e-4 像素；
 - 大地线：86 组反解 + 71 组正解，含近对跖与 8 m 短线；
 - 旋转极点：7 组配置，正反双向。
 
@@ -144,8 +178,8 @@ const { xy, domain } = simpleProj.forwardBatch(p.id, new Float64Array([0, 0, 140
 | 往返 | ≤ 1e-9 度；已记录的病态边界点只校单向 |
 | 经度 | 按圆周比较（−180° 与 +180° 是同一条经线） |
 
-主包语句覆盖率 **98.3%**；剩下的是防御性分支（nil 接收者、构造器不可能状态），
-可触达的部分都有专门测试。
+主包语句覆盖率 **97.7%**；剩下的是防御性分支（nil 接收者、构造器不可能状态、
+极端尺寸保护），可触达的部分都有专门测试。
 
 ## 并发
 
@@ -185,8 +219,9 @@ go test -run '^$' -bench . -benchmem
 
 核心面很小：
 
-- 类型：`CRS`、`Projection`、`Transformer`、`Ellipsoid`、`DomainError`；
-- 构造：`Parse`、`ParseWKT`、`CRS.NewProjection`、`NewTransformer`；
+- 类型：`CRS`、`Projection`、`Transformer`、`Ellipsoid`、`Grid`、`DomainError`；
+- 构造：`Parse`、`ParseWKT`、`CRS.NewProjection`、`NewTransformer`、
+  `NewGrid`、`SuggestedWarpGrid`；
 - 转换：`Forward`、`Inverse`、`Transform` 及对应批量版本；
 - 错误：`ErrDomain`，以及用 `errors.As` 取 `*DomainError`；
 - 自省：`CRS.String/EPSG/IsGeographic/Units/Equals`、`Info`；
@@ -214,6 +249,9 @@ GRIB2 `grid_template_number` 的常见对应关系：
 明确不做：
 
 - 网格基准（`+nadgrids` 的 NTv2/HARN）、动态/ITRF 基准；
+- `SuggestedWarpGrid` 不支持 GCP/RPC/geoloc 与带旋转项的 geotransform；
+- 不复刻 `TransformBounds` 的跨日界线加宽 —— 静止卫星全盘图的建议网格可能比
+  GDAL 略窄（见「栅格网格」）；
 - `+proj=pipeline` 语法 —— 两个 CRS 之间的转换请用 `NewTransformer`；
 - 完整 EPSG 数据库（只有上面列的快捷码）；
 - WKT **输出**、PROJJSON、ESRI 方言细节；
@@ -228,7 +266,7 @@ GRIB2 `grid_template_number` 的常见对应关系：
 
 - [simple-grib](https://github.com/knoweather/simple-grib) —— 纯 Go 的
   GRIB1/GRIB2 读写库，本库消费它解析出的网格定义；
-- simple-sat —— 使用 `simple-proj` 做重采样的气象卫星数据栈。
+- simple-sat —— 使用 `simple-proj` 做重采样与重投影的气象卫星数据栈。
 
 ## 署名
 
