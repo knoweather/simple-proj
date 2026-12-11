@@ -242,6 +242,61 @@ func TestStereAspects(t *testing.T) {
 	}
 }
 
+// TestStereSouthPolar pins the southern polar aspect. PROJ folds +lat_ts in
+// as |lat_ts| (stere_setup: Q->phits = fabs(Q->phits)); using the signed
+// value shrinks the map by ~14x at lat_ts = -70 and would silently put an
+// Antarctic raster in the northern hemisphere. The golden fixture is
+// north-polar only, so this case is pinned directly against pyproj 3.8.0 /
+// PROJ 9.8.1.
+func TestStereSouthPolar(t *testing.T) {
+	const crs = "+proj=stere +lat_0=-90 +lat_ts=-70 +lon_0=0 +ellps=WGS84"
+	c, err := Parse(crs)
+	if err != nil {
+		t.Fatalf("Parse(%q): %v", crs, err)
+	}
+	p, err := c.NewProjection()
+	if err != nil {
+		t.Fatalf("NewProjection: %v", err)
+	}
+
+	forward := []struct {
+		lon, lat, x, y float64
+	}{
+		{-45, -60, -2349829.1623399756, 2349829.1623399756},
+		{30, -75, 816939.7487353925, 1414981.1515322526},
+		{0, -90, 0, 0},
+		{120, -45, 4444161.405737097, -2565837.7839244576},
+	}
+	for _, r := range forward {
+		x, y, err := p.Forward(r.lon, r.lat)
+		if err != nil {
+			t.Fatalf("Forward(%v, %v): %v", r.lon, r.lat, err)
+		}
+		if math.Abs(x-r.x) > 1e-6 || math.Abs(y-r.y) > 1e-6 {
+			t.Errorf("Forward(%v, %v) = (%.9f, %.9f), want (%.9f, %.9f)",
+				r.lon, r.lat, x, y, r.x, r.y)
+		}
+	}
+
+	inverse := []struct {
+		x, y, lon, lat float64
+	}{
+		{3000000, 0, 90, -62.80769951036124},
+		{0, -3000000, -180, -62.80769951036124}, // pyproj says +180; same meridian
+		{-2000000, 2000000, -45, -64.31174192653533},
+	}
+	for _, r := range inverse {
+		lon, lat, err := p.Inverse(r.x, r.y)
+		if err != nil {
+			t.Fatalf("Inverse(%v, %v): %v", r.x, r.y, err)
+		}
+		if lonDiff(lon, r.lon) > 1e-9 || math.Abs(lat-r.lat) > 1e-9 {
+			t.Errorf("Inverse(%v, %v) = (%.12f, %.12f), want (%.12f, %.12f)",
+				r.x, r.y, lon, lat, r.lon, r.lat)
+		}
+	}
+}
+
 // TestStereRoundTrip is the "at least 3 sanity checks" gate,
 // run through our own kernel rather than through pyproj.
 func TestStereRoundTrip(t *testing.T) {

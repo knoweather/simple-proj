@@ -50,13 +50,21 @@ type stereKernel struct {
 //   - polar aspect with lat_ts != 90 -> akm1 is the raw value and PROJ refuses
 //     k_0 != 1 there ("lat_ts != lat_0 and k != 1 not supported for Polar
 //     Stereographic"), so k = akm1_raw * base / 2.
+//
+// PROJ takes the absolute value of lat_ts before building akm1
+// (stere_setup: Q->phits = fabs(Q->phits)), so the southern standard parallel
+// must be folded in as +|lat_ts|. Feeding the signed value makes the southern
+// aspect use tsfn(+lat_ts) instead of tsfn(-lat_ts), which shrinks the map by
+// a factor of ~14 at lat_ts = 70 and, among other things, puts a south-polar
+// raster in the wrong hemisphere.
 func stereEffectiveK(a, b, lat0, latTs, k0 float64) float64 {
 	e := math.Sqrt((a*a - b*b) / (a * a))
 	base := math.Sqrt(math.Pow(1+e, 1+e) * math.Pow(1-e, 1-e))
 	if math.Abs(math.Abs(lat0)-math.Pi/2) >= stereEPS10 {
 		return k0
 	}
-	if math.Abs(math.Abs(latTs)-math.Pi/2) < stereEPS10 {
+	latTs = math.Abs(latTs)
+	if math.Abs(latTs-math.Pi/2) < stereEPS10 {
 		return k0
 	}
 	t := math.Sin(latTs)
