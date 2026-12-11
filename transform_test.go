@@ -354,3 +354,35 @@ func TestHelmertDegenerateScale(t *testing.T) {
 		t.Errorf("退化尺度应给有限值, got (%.6f, %.6f)", lon, lat)
 	}
 }
+
+// TestTransformGeo 覆盖 SuggestedWarpGrid 用的 ±180 通道:transformGeo
+// 跳过源 CRS 的反算,源或目标是 latlong 时原样保留经度,不归一化。
+func TestTransformGeo(t *testing.T) {
+	// 目标是地理 CRS:+180 必须保持 +180(普通 Transform 会折成 -180)。
+	toGeo := mustTransformer(t, "EPSG:3857", "EPSG:4326")
+	x, y, err := toGeo.transformGeo(180, 0)
+	if err != nil {
+		t.Fatalf("transformGeo(180,0): %v", err)
+	}
+	if x != 180 || y != 0 {
+		t.Fatalf("transformGeo(180,0) = (%v,%v), want (180,0)", x, y)
+	}
+
+	// 源是地理 CRS:+180 直接进墨卡托,得到东边缘而不是西边缘。
+	fromGeo := mustTransformer(t, "EPSG:4326", "EPSG:3857")
+	x, y, err = fromGeo.transformGeo(180, 0)
+	if err != nil {
+		t.Fatalf("transformGeo(180,0): %v", err)
+	}
+	if math.Abs(x-20037508.342789244) > 1e-6 || math.Abs(y) > 1e-9 {
+		t.Fatalf("transformGeo(180,0) = (%v,%v), want (+20037508.34,0)", x, y)
+	}
+
+	// 非法输入是普通错误,不是 ErrDomain。
+	if _, _, err := fromGeo.transformGeo(0, 91); err == nil || errors.Is(err, ErrDomain) {
+		t.Fatalf("lat=91 应当是普通错误, got %v", err)
+	}
+	if _, _, err := fromGeo.transformGeo(math.NaN(), 0); err == nil {
+		t.Fatal("NaN 应当被拒绝")
+	}
+}

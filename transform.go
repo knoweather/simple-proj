@@ -196,6 +196,28 @@ func (t *Transformer) Transform(x, y float64) (float64, float64, error) {
 	if err != nil {
 		return math.NaN(), math.NaN(), err
 	}
+	lon, lat = t.shiftDatum(lon, lat)
+	return t.toP.Forward(lon, lat)
+}
+
+// transformGeo 直接把源基准上的经纬度送进目标投影,跳过源 CRS 的反算。
+// 与 Transform 的唯一差别是:源或目标是 latlong 时不做 ±180 归一化,
+// 由调用方决定 -180 与 +180 取哪一侧。SuggestedWarpGrid 用它保留栅格
+// 东边缘的 +180(本库其余路径一律规范到 [-180,180))。
+func (t *Transformer) transformGeo(lon, lat float64) (x, y float64, err error) {
+	if !validLonLat(lon, lat) {
+		return math.NaN(), math.NaN(), fmt.Errorf("proj: transformGeo: %w", invalidLonLatErr(lon, lat))
+	}
+	lon, lat = t.shiftDatum(lon, lat)
+	if t.to.IsGeographic() {
+		return lon, lat, nil
+	}
+	return t.toP.Forward(lon, lat)
+}
+
+// shiftDatum 把源基准的经纬度搬到目标基准(以 WGS84 中转)。
+// 两侧都没有 +towgs84 时原样返回,即 PROJ 的 ballpark 行为。
+func (t *Transformer) shiftDatum(lon, lat float64) (float64, float64) {
 	if t.toWGS != nil {
 		X, Y, Z := geodeticToGeocentric(lon, lat, t.fromEl)
 		X, Y, Z = t.toWGS.apply(X, Y, Z)
@@ -206,7 +228,7 @@ func (t *Transformer) Transform(x, y float64) (float64, float64, error) {
 		X, Y, Z = t.fromWGS.inverse(X, Y, Z)
 		lon, lat = geocentricToGeodetic(X, Y, Z, t.toEl)
 	}
-	return t.toP.Forward(lon, lat)
+	return lon, lat
 }
 
 // TransformBatch 批量版:xy 为 packed [x0,y0,...],语义同 ForwardBatch
